@@ -1,0 +1,46 @@
+结论：增量改，但显示层当新项目写——这不是二选一
+把代码按“会不会成为你的资产”分两类，答案就出来了。
+
+层	文件	行数	在新版本里的命运
+数据面	helper/*.c sources.py procinfo.py pipeline.py filters.py config.py demo.py	≈1050	原样复用，一行不改
+规格	render.py	229	代码用不上，但它是霓虹视觉的唯一真源，逐行移植成 GJS
+显示面	window.py cursor.py x11util.py	424 + 299 + 56	代码全废（模型不同：Wayland 下没有“窗口”可定位）；其中约 80 行动画/堆叠逻辑值得抄，cursor.py 的 299 行最终被 global.get_pointer() 一行替代
+也就是说：1008 行显示层里真正能复用的不到 100 行，而这 100 行还必须换语言重写。所谓“基于这个改”，改的其实是剩下那 1050 行——而那部分恰恰是最不该重写的。
+
+从头写的真实成本
+数据面看着简单，但有 5 处是“四个分支只写对两个”的坑，重写等于重新踩一遍：
+
+pipeline.py 的 fork+exec 合并——pending map + 40ms 窗口，四种情况各有不同出口：窗口内 exec → “创建”；无 pending 的 exec → “执行”；pending 中退出 → “创建”（极短命进程）；fork 后一直没 exec → 到期回读 /proc 拿 cmdline（子 shell）。漏一个就是漏卡片或卡片名字错。
+procinfo.py 的 stat 解析——必须 rindex(")") 而不是 split()，因为 comm 里可以有空格和括号；rest[19] 的 starttime 索引是典型 off-by-one 位置；exe 的 (deleted) 后缀；kthread 判定是 PF_KTHREAD || ppid==2 || pid==2 三个条件或。
+filters.py——精确名走 set、含通配符走 glob 的拆分（性能），白名单覆盖黑名单，(comm, exe, cmdline) 三元组缓存。
+sources.py 的 netlink 自检——主动起一个 /bin/true，2 秒收不到事件就判定“有权限但收不到”（容器/非初始 netns），然后回退轮询。这个探测器不是想出来的，是踩出来的。
+render.py 的 draw_glow——30 层 alpha 曲线 0.06*strength*(0.35+2.6k²) + 4 层贴边光圈。没人能“重新推导”这个，它是美术。
+按 4 天工期折算，写数据面对齐要 3–5 天，且 bug 表现是“卡片乱跳/漏事件/刷屏”——用户立刻能感知，最伤信任。
+
+增量改的代价（也要认）
+双栈：GTK 路径 + Shell 路径并存，install.sh 多分支，cursor.py 的 KWin 分支变事实上的死代码。
+语义漂移：两套渲染会慢慢长歪。
+缓解：把 render.py 当 唯一视觉规格，扩展侧改动必须过“截图对比”这一关（文档 §7 的 F5-F8 就是为此设的）。
+上游同步会变难——但当前目录是 zip 快照，没有 .git，本来就同步不了。这正是第一条行动项。
+落地形态（建议）
+代码块
+
+
+proc-indicator/                 # 保留上游，arch 版路径不动
+├── proc_indicator/             # 数据面 + GTK 后端（不许动：pipeline/sources/procinfo/filters/config）
+├── ubuntu/extension/proc-indicator@…/   # 全新写，当作独立项目
+│   ├── card.js                 # 移植 render.py
+│   ├── overlay.js  dbus.js  daemon.js  extension.js
+└── install.sh                  # backend 探测：GNOME+Wayland→shell，否则→gtk
+三条纪律，先写进 CONTRIBUTING 再动手：
+
+pipeline.py / sources.py / procinfo.py 只允许“加接口”，不允许“改行为”；
+新后端只从 pipeline.py:152 的 sink 接入，不许绕过去另写一套事件处理；
+render.py 是规格不是代码，改视觉先改它，再改 card.js。
+动作顺序：git init + 把真正的 upstream 仓库 clone 成 upstream remote（这样以后能 git log upstream/main 挑修复）→ 建 ubuntu-26.04 分支 → 按文档 §8 的 6 个提交走。
+
+只有这三种情况才值得真·从头写
+彻底放弃 Arch/KDE 用户——那 window.py/cursor.py 可以删，仓库瘦一半（但数据面还是照抄）。
+要去掉 Python 运行时依赖——改成 Rust 单二进制 daemon + GJS 扩展，装完零依赖。代价：重写数据面并重新踩上面 5 个坑。
+要进 GNOME 扩展商店或 Ubuntu 官方仓库——打包规范会逼你拆成 -daemon + -shell 两个包，那时做拆分重构才划算。
+现在这三条都不成立，所以：数据面照着改，显示面从头写。这既不是“基于这个改”，也不是“从头写”，而是把两者放到了它们各自该在的位置。

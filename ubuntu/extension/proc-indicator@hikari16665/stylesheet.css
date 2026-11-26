@@ -1,0 +1,23 @@
+/* 只在 St 能表达的地方用 CSS：字体族/字号/颜色都由 ApplyStyle 动态写到 label 上，
+   这里放默认值与卡片图标的小修正。发光、渐变、描边全部在 card.js 的 Cairo 里画。 */
+
+.proc-indicator-overlay {
+    background: transparent;
+}
+
+.proc-indicator-card {
+    background: transparent;
+}
+
+.proc-indicator-title {
+    font-weight: bold;
+    color: #ffffff;
+}
+
+.proc-indicator-detail {
+    color: #e0e6f0;
+}
+
+.proc-indicator-icon {
+    icon-shadow: none;
+}
